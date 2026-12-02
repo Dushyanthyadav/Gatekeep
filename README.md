@@ -1,0 +1,68 @@
+# gatekeep
+
+A lightweight Rust HTTP inference gateway for forwarding OpenAI-style chat-completion requests to a local [`llm-d-inference-sim`](https://github.com/llm-d/llm-d-inference-sim) (or vLLM-compatible) upstream server.
+
+## Supported Endpoints
+
+| Method & Path | Description |
+|---|---|
+| `POST /v1/chat/completions` | Validates and proxies chat-completion requests (`model`, non-empty `messages`, optional boolean `stream`). Supports both buffered JSON responses and incremental Server-Sent Events (`"stream": true`) with downstream disconnect cancellation. |
+| `GET /health` | Gateway liveness check (`200 OK` `{"status":"ok"}`, independent of upstream). |
+| `GET /ready` | Gateway readiness check (`200 OK` `{"status":"ready"}` when config is valid and upstream `GET /health` succeeds; `503 Service Unavailable` otherwise). |
+
+> **Scope note:** `gatekeep` implements a focused OpenAI `/v1/chat/completions` subset (`model`, `messages`, `stream`, plus pass-through of extra JSON fields) and does not implement the Responses API, embeddings, audio, images, or tool calling.
+
+## Quickstart
+
+1. **Start `llm-d-inference-sim` (default port `8000`)** — or point `GATEKEEP_UPSTREAM_BASE_URL` at any compatible local server.
+2. **Configure and run `gatekeep`**:
+   ```bash
+   cp .env.example .env
+   set -a && source .env && set +a
+   cargo run
+   ```
+3. **Send requests**:
+   ```bash
+   # Liveness & readiness
+   curl -i http://127.0.0.1:3000/health
+   curl -i http://127.0.0.1:3000/ready
+
+   # Non-streaming chat completion
+   curl -i http://127.0.0.1:3000/v1/chat/completions \
+     -H "Content-Type: application/json" \
+     -d '{
+       "model": "qwen-0.5b",
+       "messages": [{"role": "user", "content": "Say hello."}],
+       "stream": false
+     }'
+
+   # Streaming SSE chat completion
+   curl -N http://127.0.0.1:3000/v1/chat/completions \
+     -H "Content-Type: application/json" \
+     -d '{
+       "model": "qwen-0.5b",
+       "messages": [{"role": "user", "content": "Stream a greeting."}],
+       "stream": true
+     }'
+   ```
+
+## Configuration
+
+All settings are read from environment variables at startup (invalid values exit immediately with a non-zero status). See [.env.example](.env.example) for a template.
+
+| Variable | Default | Description |
+|---|---|---|
+| `GATEKEEP_LISTEN_ADDR` | `127.0.0.1:3000` | Local `IP:PORT` address to bind |
+| `GATEKEEP_UPSTREAM_BASE_URL` | `http://127.0.0.1:8000` | Upstream `http://` or `https://` base URL |
+| `GATEKEEP_MAX_ACTIVE_REQUESTS` | `16` | Max concurrent active upstream requests (`> 0`) |
+| `GATEKEEP_MAX_QUEUED_REQUESTS` | `32` | Max queued requests waiting for capacity (`>= 0`) |
+| `GATEKEEP_MAX_QUEUE_WAIT_MS` | `2000` | Max queue wait time in milliseconds (`> 0`) |
+| `GATEKEEP_UPSTREAM_TIMEOUT_MS` | `30000` | Upstream request/chunk timeout in milliseconds (`> 0`) |
+
+## Development & Tests
+
+```bash
+cargo test
+cargo fmt --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
+```
