@@ -2,32 +2,20 @@
 
 mod common;
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{error::Error, future::pending, sync::Arc, time::Duration};
 
 use axum::{
     Router,
     http::{StatusCode, header},
 };
-use common::TestServer;
+use common::{RawTcpServer, TestServer};
 use gatekeep::{GatewayConfig, build_router};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     sync::{Notify, oneshot},
-    task::JoinHandle,
 };
-
-struct RawSseUpstream {
-    base_url: String,
-    handle: JoinHandle<()>,
-}
-
-impl Drop for RawSseUpstream {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
-}
 
 async fn read_http_request(socket: &mut TcpStream) -> std::io::Result<(String, Vec<u8>)> {
     let mut buffer = Vec::with_capacity(1024);
@@ -98,13 +86,8 @@ async fn post_chat_completions_with_stream_true_should_relay_sse_chunks_before_u
     let release_remaining = Arc::new(Notify::new());
     let (captured_tx, captured_rx) = oneshot::channel::<(String, Vec<u8>)>();
 
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
     let release_clone = Arc::clone(&release_remaining);
-    let handle = tokio::spawn(async move {
-        let Ok((mut socket, _)) = listener.accept().await else {
-            return;
-        };
+    let upstream = RawTcpServer::spawn(move |mut socket| async move {
         let Ok(captured) = read_http_request(&mut socket).await else {
             return;
         };
@@ -122,11 +105,8 @@ async fn post_chat_completions_with_stream_true_should_relay_sse_chunks_before_u
         let _ = write_chunk(&mut socket, chunk_3).await;
         let _ = socket.write_all(b"0\r\n\r\n").await;
         let _ = socket.flush().await;
-    });
-    let upstream = RawSseUpstream {
-        base_url: format!("http://{addr}"),
-        handle,
-    };
+    })
+    .await?;
 
     let gateway =
         TestServer::spawn(build_router(GatewayConfig::new(upstream.base_url.clone()))).await?;
@@ -203,13 +183,8 @@ async fn post_chat_completions_with_stream_true_should_cancel_upstream_when_clie
     let client_dropped = Arc::new(Notify::new());
     let (upstream_cancelled_tx, upstream_cancelled_rx) = oneshot::channel::<()>();
 
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
     let notify_clone = Arc::clone(&client_dropped);
-    let handle = tokio::spawn(async move {
-        let Ok((mut socket, _)) = listener.accept().await else {
-            return;
-        };
+    let upstream = RawTcpServer::spawn(move |mut socket| async move {
         if read_http_request(&mut socket).await.is_err() {
             return;
         }
@@ -231,11 +206,8 @@ async fn post_chat_completions_with_stream_true_should_cancel_upstream_when_clie
             }
             tokio::task::yield_now().await;
         }
-    });
-    let upstream = RawSseUpstream {
-        base_url: format!("http://{addr}"),
-        handle,
-    };
+    })
+    .await?;
 
     let gateway =
         TestServer::spawn(build_router(GatewayConfig::new(upstream.base_url.clone()))).await?;
@@ -269,6 +241,91 @@ async fn post_chat_completions_with_stream_true_should_cancel_upstream_when_clie
     tokio::time::timeout(Duration::from_millis(500), upstream_cancelled_rx)
         .await
         .expect("expected gateway to close upstream stream after client disconnected")?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_chat_completions_with_stream_true_should_return_504_when_upstream_headers_stall()
+-> Result<(), Box<dyn Error>> {
+    let stalled_upstream = TestServer::spawn(Router::new().fallback(pending::<StatusCode>)).await?;
+    let gateway = TestServer::spawn(build_router(GatewayConfig {
+        upstream_timeout: Duration::from_millis(40),
+        ..GatewayConfig::new(stalled_upstream.base_url.clone())
+    }))
+    .await?;
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let response = tokio::time::timeout(
+        Duration::from_millis(250),
+        client
+            .post(format!("{}/v1/chat/completions", gateway.base_url))
+            .json(&json!({
+                "model": "qwen-0.5b",
+                "messages": [{ "role": "user", "content": "Hi" }],
+                "stream": true
+            }))
+            .send(),
+    )
+    .await
+    .expect("gateway did not time out stalled streaming headers")?;
+
+    assert_eq!(response.status(), reqwest::StatusCode::GATEWAY_TIMEOUT);
+    let body: Value = response.json().await?;
+    assert_eq!(body["error"]["type"], "gateway_timeout");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_chat_completions_with_stream_true_should_abort_stream_when_upstream_chunk_stalls()
+-> Result<(), Box<dyn Error>> {
+    let first_sse = "data: {\"id\":\"chatcmpl-stall\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n";
+    let upstream = RawTcpServer::spawn(move |mut socket| async move {
+        if read_http_request(&mut socket).await.is_err() {
+            return;
+        }
+        if write_sse_headers(&mut socket).await.is_err() {
+            return;
+        }
+        if write_chunk(&mut socket, first_sse).await.is_err() {
+            return;
+        }
+        // Stall indefinitely before sending `[DONE]` or closing chunked encoding.
+        pending::<()>().await;
+    })
+    .await?;
+
+    let gateway = TestServer::spawn(build_router(GatewayConfig {
+        upstream_timeout: Duration::from_millis(40),
+        ..GatewayConfig::new(upstream.base_url.clone())
+    }))
+    .await?;
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let mut response = client
+        .post(format!("{}/v1/chat/completions", gateway.base_url))
+        .json(&json!({
+            "model": "qwen-0.5b",
+            "messages": [{ "role": "user", "content": "Hi" }],
+            "stream": true
+        }))
+        .send()
+        .await?;
+
+    let chunk = response
+        .chunk()
+        .await?
+        .expect("expected initial SSE chunk before stall");
+    assert_eq!(std::str::from_utf8(&chunk)?, first_sse);
+
+    let stalled_read = tokio::time::timeout(Duration::from_millis(250), response.chunk())
+        .await
+        .expect("gateway did not abort stalled SSE stream within 250ms");
+    assert!(
+        stalled_read.is_err(),
+        "expected stream error when upstream stalled mid-SSE without sending final chunk, got {stalled_read:?}"
+    );
 
     Ok(())
 }

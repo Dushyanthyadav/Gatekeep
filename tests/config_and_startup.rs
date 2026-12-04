@@ -92,24 +92,34 @@ fn from_pairs_should_reject_zero_max_active_requests() {
 }
 
 #[test]
-fn from_pairs_should_reject_zero_or_non_numeric_timeout_values() {
-    let zero_timeout = GatewayConfig::from_pairs([("GATEKEEP_UPSTREAM_TIMEOUT_MS", "0")])
+fn from_pairs_should_reject_zero_upstream_timeout() {
+    let err = GatewayConfig::from_pairs([("GATEKEEP_UPSTREAM_TIMEOUT_MS", "0")])
         .expect_err("upstream_timeout=0ms must fail validation");
     assert!(
-        zero_timeout.to_string().contains("upstream_timeout")
-            || zero_timeout
-                .to_string()
-                .contains("GATEKEEP_UPSTREAM_TIMEOUT_MS"),
-        "expected error mentioning upstream_timeout, got: {zero_timeout}"
+        err.to_string().contains("upstream_timeout")
+            || err.to_string().contains("GATEKEEP_UPSTREAM_TIMEOUT_MS"),
+        "expected error mentioning upstream_timeout, got: {err}"
     );
+}
 
-    let non_numeric = GatewayConfig::from_pairs([("GATEKEEP_MAX_QUEUE_WAIT_MS", "abc")])
+#[test]
+fn from_pairs_should_reject_zero_max_queue_wait() {
+    let err = GatewayConfig::from_pairs([("GATEKEEP_MAX_QUEUE_WAIT_MS", "0")])
+        .expect_err("max_queue_wait=0ms must fail validation");
+    assert!(
+        err.to_string().contains("max_queue_wait")
+            || err.to_string().contains("GATEKEEP_MAX_QUEUE_WAIT_MS"),
+        "expected error mentioning max_queue_wait, got: {err}"
+    );
+}
+
+#[test]
+fn from_pairs_should_reject_non_numeric_duration_values() {
+    let err = GatewayConfig::from_pairs([("GATEKEEP_MAX_QUEUE_WAIT_MS", "abc")])
         .expect_err("non-numeric queue wait must fail validation");
     assert!(
-        non_numeric
-            .to_string()
-            .contains("GATEKEEP_MAX_QUEUE_WAIT_MS"),
-        "expected error mentioning GATEKEEP_MAX_QUEUE_WAIT_MS, got: {non_numeric}"
+        err.to_string().contains("GATEKEEP_MAX_QUEUE_WAIT_MS"),
+        "expected error mentioning GATEKEEP_MAX_QUEUE_WAIT_MS, got: {err}"
     );
 }
 

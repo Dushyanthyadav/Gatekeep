@@ -9,17 +9,10 @@ use axum::{
     extract::State,
     http::{StatusCode, Uri},
 };
-use common::TestServer;
+use common::{TestServer, closed_local_base_url};
 use gatekeep::{GatewayConfig, build_router};
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::mpsc};
-
-async fn closed_local_base_url() -> Result<String, Box<dyn Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    drop(listener);
-    Ok(format!("http://{addr}"))
-}
+use tokio::sync::mpsc;
 
 #[tokio::test]
 async fn get_health_should_return_ok_json_even_when_upstream_is_unreachable()

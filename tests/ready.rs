@@ -2,24 +2,17 @@
 
 mod common;
 
-use std::error::Error;
+use std::{error::Error, future::pending, time::Duration};
 
 use axum::{
     Router,
     extract::State,
     http::{Method, StatusCode, Uri},
 };
-use common::TestServer;
+use common::{TestServer, closed_local_base_url};
 use gatekeep::{GatewayConfig, build_router};
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::mpsc};
-
-async fn closed_local_base_url() -> Result<String, Box<dyn Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    drop(listener);
-    Ok(format!("http://{addr}"))
-}
+use tokio::sync::mpsc;
 
 #[tokio::test]
 async fn get_ready_should_return_200_when_config_is_valid_and_upstream_probe_succeeds()
@@ -114,6 +107,31 @@ async fn get_ready_should_return_503_when_upstream_probe_returns_error_status()
             .and_then(|value| value.to_str().ok()),
         Some("application/json")
     );
+    let body: Value = response.json().await?;
+    assert_eq!(body["status"], "not_ready");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn get_ready_should_return_503_when_upstream_probe_exceeds_timeout()
+-> Result<(), Box<dyn Error>> {
+    let stalled_upstream = TestServer::spawn(Router::new().fallback(pending::<StatusCode>)).await?;
+    let gateway = TestServer::spawn(build_router(GatewayConfig {
+        upstream_timeout: Duration::from_millis(40),
+        ..GatewayConfig::new(stalled_upstream.base_url.clone())
+    }))
+    .await?;
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let response = tokio::time::timeout(
+        Duration::from_millis(250),
+        client.get(format!("{}/ready", gateway.base_url)).send(),
+    )
+    .await
+    .expect("GET /ready did not enforce upstream_timeout")?;
+
+    assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
     let body: Value = response.json().await?;
     assert_eq!(body["status"], "not_ready");
 

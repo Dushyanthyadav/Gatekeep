@@ -1,4 +1,7 @@
 //! Binary entrypoint for the `gatekeep` HTTP inference gateway.
+//!
+//! Loads configuration from `GATEKEEP_*` environment variables, binds the
+//! listener, and serves until the process is stopped.
 
 use std::{
     io::{self, Write},
@@ -10,38 +13,30 @@ use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let config = match GatewayConfig::from_env() {
-        Ok(config) => config,
-        Err(err) => {
-            eprintln!("configuration error: {err}");
-            return ExitCode::from(1);
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("gatekeep: {message}");
+            ExitCode::FAILURE
         }
-    };
+    }
+}
 
-    let listener = match TcpListener::bind(config.listen_addr).await {
-        Ok(listener) => listener,
-        Err(err) => {
-            eprintln!("failed to bind {}: {err}", config.listen_addr);
-            return ExitCode::from(1);
-        }
-    };
+async fn run() -> Result<(), String> {
+    let config = GatewayConfig::from_env().map_err(|err| format!("configuration error: {err}"))?;
 
-    let local_addr = match listener.local_addr() {
-        Ok(addr) => addr,
-        Err(err) => {
-            eprintln!("failed to read bound local address: {err}");
-            return ExitCode::from(1);
-        }
-    };
+    let listener = TcpListener::bind(config.listen_addr)
+        .await
+        .map_err(|err| format!("failed to bind {}: {err}", config.listen_addr))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|err| format!("failed to read bound address: {err}"))?;
 
+    // Tests and scripts read this line to find the bound port (e.g. when using port 0).
     println!("gatekeep listening on http://{local_addr}");
     let _ = io::stdout().flush();
 
-    let router = build_router(config);
-    if let Err(err) = axum::serve(listener, router).await {
-        eprintln!("gateway server error: {err}");
-        return ExitCode::from(1);
-    }
-
-    ExitCode::SUCCESS
+    axum::serve(listener, build_router(config))
+        .await
+        .map_err(|err| format!("server error: {err}"))
 }

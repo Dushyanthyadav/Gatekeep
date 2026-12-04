@@ -38,6 +38,7 @@ async fn assert_bad_request_json(response: reqwest::Response) -> Result<(), Box<
     );
 
     let body: Value = response.json().await?;
+    assert_eq!(body["error"]["type"], "invalid_request_error");
     assert!(
         body["error"]["message"]
             .as_str()
@@ -71,8 +72,33 @@ async fn post_chat_completions_should_return_400_and_not_call_upstream_when_body
 }
 
 #[tokio::test]
-async fn post_chat_completions_should_return_400_when_model_is_missing_or_blank()
+async fn post_chat_completions_should_return_400_when_model_is_missing()
 -> Result<(), Box<dyn Error>> {
+    let (_upstream, gateway, mut hits_rx) = spawn_gateway_with_recording_upstream().await?;
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let response = client
+        .post(format!("{}/v1/chat/completions", gateway.base_url))
+        .json(&json!({
+            "messages": [
+                { "role": "user", "content": "Say hello." }
+            ]
+        }))
+        .send()
+        .await?;
+
+    assert_bad_request_json(response).await?;
+    assert!(
+        hits_rx.try_recv().is_err(),
+        "request missing `model` must not contact upstream"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_chat_completions_should_return_400_when_model_is_blank() -> Result<(), Box<dyn Error>>
+{
     let (_upstream, gateway, mut hits_rx) = spawn_gateway_with_recording_upstream().await?;
 
     let client = reqwest::Client::builder().no_proxy().build()?;
@@ -90,7 +116,7 @@ async fn post_chat_completions_should_return_400_when_model_is_missing_or_blank(
     assert_bad_request_json(response).await?;
     assert!(
         hits_rx.try_recv().is_err(),
-        "invalid request missing model must not contact upstream"
+        "request with blank `model` must not contact upstream"
     );
 
     Ok(())
@@ -115,6 +141,58 @@ async fn post_chat_completions_should_return_400_when_messages_is_empty()
     assert!(
         hits_rx.try_recv().is_err(),
         "request with empty messages array must not contact upstream"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_chat_completions_should_return_400_when_message_role_is_blank()
+-> Result<(), Box<dyn Error>> {
+    let (_upstream, gateway, mut hits_rx) = spawn_gateway_with_recording_upstream().await?;
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let response = client
+        .post(format!("{}/v1/chat/completions", gateway.base_url))
+        .json(&json!({
+            "model": "qwen-0.5b",
+            "messages": [
+                { "role": "   ", "content": "Say hello." }
+            ]
+        }))
+        .send()
+        .await?;
+
+    assert_bad_request_json(response).await?;
+    assert!(
+        hits_rx.try_recv().is_err(),
+        "request with blank message `role` must not contact upstream"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_chat_completions_should_return_400_when_message_content_is_not_string()
+-> Result<(), Box<dyn Error>> {
+    let (_upstream, gateway, mut hits_rx) = spawn_gateway_with_recording_upstream().await?;
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let response = client
+        .post(format!("{}/v1/chat/completions", gateway.base_url))
+        .json(&json!({
+            "model": "qwen-0.5b",
+            "messages": [
+                { "role": "user", "content": 123 }
+            ]
+        }))
+        .send()
+        .await?;
+
+    assert_bad_request_json(response).await?;
+    assert!(
+        hits_rx.try_recv().is_err(),
+        "request with non-string message `content` must not contact upstream"
     );
 
     Ok(())

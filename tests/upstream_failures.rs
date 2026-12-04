@@ -9,25 +9,10 @@ use axum::{
     Router,
     http::{StatusCode, header},
 };
-use common::TestServer;
+use common::{RawTcpServer, TestServer, closed_local_base_url};
 use gatekeep::{GatewayConfig, build_router};
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-    task::JoinHandle,
-};
-
-struct RawTcpUpstream {
-    base_url: String,
-    handle: JoinHandle<()>,
-}
-
-impl Drop for RawTcpUpstream {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
-}
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn valid_chat_request() -> Value {
     json!({
@@ -90,24 +75,17 @@ async fn post_chat_completions_should_return_504_json_error_when_upstream_exceed
 #[tokio::test]
 async fn post_chat_completions_should_return_504_json_error_when_upstream_stalls_mid_body()
 -> Result<(), Box<dyn Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let handle = tokio::spawn(async move {
-        if let Ok((mut socket, _)) = listener.accept().await {
-            let mut buf = [0_u8; 1024];
-            let _ = socket.read(&mut buf).await;
-            let _ = socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 128\r\n\r\n{",
-                )
-                .await;
-            pending::<()>().await;
-        }
-    });
-    let stalled_body_upstream = RawTcpUpstream {
-        base_url: format!("http://{addr}"),
-        handle,
-    };
+    let stalled_body_upstream = RawTcpServer::spawn(|mut socket| async move {
+        let mut buf = [0_u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 128\r\n\r\n{",
+            )
+            .await;
+        pending::<()>().await;
+    })
+    .await?;
 
     let gateway = TestServer::spawn(build_router(GatewayConfig {
         upstream_timeout: Duration::from_millis(40),
@@ -132,14 +110,8 @@ async fn post_chat_completions_should_return_504_json_error_when_upstream_stalls
 #[tokio::test]
 async fn post_chat_completions_should_return_502_json_error_when_upstream_connection_fails()
 -> Result<(), Box<dyn Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_addr = listener.local_addr()?;
-    drop(listener);
-
-    let gateway = TestServer::spawn(build_router(GatewayConfig::new(format!(
-        "http://{closed_addr}"
-    ))))
-    .await?;
+    let unreachable_upstream = closed_local_base_url().await?;
+    let gateway = TestServer::spawn(build_router(GatewayConfig::new(unreachable_upstream))).await?;
 
     let client = reqwest::Client::builder().no_proxy().build()?;
     let response = client
@@ -154,19 +126,12 @@ async fn post_chat_completions_should_return_502_json_error_when_upstream_connec
 #[tokio::test]
 async fn post_chat_completions_should_return_502_json_error_when_upstream_returns_malformed_http()
 -> Result<(), Box<dyn Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let handle = tokio::spawn(async move {
-        if let Ok((mut socket, _)) = listener.accept().await {
-            let mut buf = [0_u8; 1024];
-            let _ = socket.read(&mut buf).await;
-            let _ = socket.write_all(b"NOT_VALID_HTTP\r\n\r\n").await;
-        }
-    });
-    let broken_upstream = RawTcpUpstream {
-        base_url: format!("http://{addr}"),
-        handle,
-    };
+    let broken_upstream = RawTcpServer::spawn(|mut socket| async move {
+        let mut buf = [0_u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket.write_all(b"NOT_VALID_HTTP\r\n\r\n").await;
+    })
+    .await?;
 
     let gateway = TestServer::spawn(build_router(GatewayConfig::new(
         broken_upstream.base_url.clone(),

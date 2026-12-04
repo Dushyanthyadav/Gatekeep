@@ -2,6 +2,27 @@
 
 A lightweight Rust HTTP inference gateway for forwarding OpenAI-style chat-completion requests to a local [`llm-d-inference-sim`](https://github.com/llm-d/llm-d-inference-sim) (or vLLM-compatible) upstream server.
 
+## Project Structure
+
+```text
+src/
+├── main.rs              # Binary entrypoint: loads env config, binds listener, starts server
+├── lib.rs               # Public library crate exports (`GatewayConfig`, `ConfigError`, `build_router`)
+├── config.rs            # Environment variable parsing and startup validation
+├── router.rs            # Axum route table wiring
+├── state.rs             # Shared application state (`AppState`)
+├── error.rs             # Gateway error types and JSON HTTP error mapping
+├── handlers/
+│   ├── chat.rs          # `POST /v1/chat/completions` HTTP handler
+│   └── health.rs        # `GET /health` and `GET /ready` HTTP handlers
+├── models/
+│   ├── chat.rs          # Chat-completion request schema and validation
+│   └── responses.rs     # Gateway JSON response and error envelopes
+└── services/
+    ├── upstream.rs      # Upstream HTTP client, readiness probe, and timeout enforcement
+    └── streaming.rs     # Incremental SSE chunk relay and disconnect cancellation
+```
+
 ## Supported Endpoints
 
 | Method & Path | Description |

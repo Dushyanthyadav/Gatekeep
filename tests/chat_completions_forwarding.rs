@@ -1,4 +1,4 @@
-//! Integration test for non-streaming `POST /v1/chat/completions` forwarding.
+//! Integration tests for non-streaming `POST /v1/chat/completions` forwarding.
 
 mod common;
 
@@ -8,7 +8,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::State,
-    http::{Method, StatusCode, Uri, header},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
 };
 use common::TestServer;
 use gatekeep::{GatewayConfig, build_router};
@@ -19,6 +19,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 struct CapturedUpstreamRequest {
     method: Method,
     path: String,
+    content_type: Option<String>,
     body: Bytes,
 }
 
@@ -32,15 +33,23 @@ async fn record_and_respond(
     State(state): State<MockUpstreamState>,
     method: Method,
     uri: Uri,
+    headers: HeaderMap,
     body: Bytes,
 ) -> (StatusCode, [(header::HeaderName, &'static str); 1], Bytes) {
     let path = uri
         .path_and_query()
         .map_or_else(|| uri.path().to_owned(), ToString::to_string);
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
 
-    let _ = state
-        .captured_tx
-        .send(CapturedUpstreamRequest { method, path, body });
+    let _ = state.captured_tx.send(CapturedUpstreamRequest {
+        method,
+        path,
+        content_type,
+        body,
+    });
 
     (
         StatusCode::OK,
@@ -121,6 +130,7 @@ async fn post_chat_completions_should_forward_request_to_upstream_and_return_ups
 
     assert_eq!(forwarded.method, Method::POST);
     assert_eq!(forwarded.path, "/v1/chat/completions");
+    assert_eq!(forwarded.content_type.as_deref(), Some("application/json"));
     let forwarded_json: Value = serde_json::from_slice(&forwarded.body)?;
     assert_eq!(forwarded_json, request_payload);
 
@@ -128,6 +138,58 @@ async fn post_chat_completions_should_forward_request_to_upstream_and_return_ups
     assert_eq!(response_content_type.as_deref(), Some("application/json"));
     let response_json: Value = serde_json::from_slice(&response_bytes)?;
     assert_eq!(response_json, expected_upstream_response);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_chat_completions_should_default_to_buffered_and_preserve_extra_fields_when_stream_omitted()
+-> Result<(), Box<dyn Error>> {
+    let expected_upstream_response = json!({
+        "id": "chatcmpl-test-002",
+        "object": "chat.completion",
+        "choices": []
+    });
+
+    let (captured_tx, mut captured_rx) = mpsc::unbounded_channel();
+    let upstream_state = MockUpstreamState {
+        captured_tx,
+        response_body: Bytes::from(serde_json::to_vec(&expected_upstream_response)?),
+    };
+    let upstream_server = TestServer::spawn(
+        Router::new()
+            .fallback(record_and_respond)
+            .with_state(upstream_state),
+    )
+    .await?;
+    let gateway_server = TestServer::spawn(build_router(GatewayConfig::new(
+        upstream_server.base_url.clone(),
+    )))
+    .await?;
+
+    let request_payload = json!({
+        "model": "qwen-0.5b",
+        "messages": [{ "role": "user", "content": "Hello" }],
+        "temperature": 0.25,
+        "max_tokens": 64
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let response = client
+        .post(format!("{}/v1/chat/completions", gateway_server.base_url))
+        .json(&request_payload)
+        .send()
+        .await?;
+
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let response_json: Value = response.json().await?;
+    assert_eq!(response_json, expected_upstream_response);
+
+    let forwarded = captured_rx
+        .try_recv()
+        .expect("upstream should receive forwarded request");
+    let forwarded_json: Value = serde_json::from_slice(&forwarded.body)?;
+    assert_eq!(forwarded_json, request_payload);
 
     Ok(())
 }
