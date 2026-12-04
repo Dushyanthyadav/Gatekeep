@@ -59,6 +59,7 @@ impl IntoResponse for UpstreamResponse {
 pub(crate) struct UpstreamClient {
     http: reqwest::Client,
     chat_completions_url: String,
+    models_url: String,
     health_url: String,
     timeout: Duration,
 }
@@ -72,6 +73,7 @@ impl UpstreamClient {
         Self {
             http: reqwest::Client::new(),
             chat_completions_url: format!("{base_url}/v1/chat/completions"),
+            models_url: format!("{base_url}/v1/models"),
             health_url: format!("{base_url}/health"),
             timeout,
         }
@@ -90,6 +92,11 @@ impl UpstreamClient {
         with_timeout(self.timeout, probe)
             .await
             .is_ok_and(|response| response.status().is_success())
+    }
+
+    /// Fetches the upstream's `GET /v1/models` catalog.
+    pub(crate) async fn fetch_models(&self) -> Result<UpstreamResponse, UpstreamError> {
+        self.send_buffered(self.http.get(&self.models_url)).await
     }
 
     /// Forwards a validated chat-completion body to the upstream.

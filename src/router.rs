@@ -9,7 +9,7 @@ use axum::{
 
 use crate::{
     config::GatewayConfig,
-    handlers::{chat, health},
+    handlers::{chat, health, models},
     state::AppState,
 };
 
@@ -23,6 +23,7 @@ pub fn build_router(config: GatewayConfig) -> Router {
     Router::new()
         .route("/health", get(health::health))
         .route("/ready", get(health::ready))
+        .route("/v1/models", get(models::list_models))
         .route("/v1/chat/completions", post(chat::chat_completions))
         .with_state(state)
 }

@@ -14,7 +14,8 @@ src/
 ├── error.rs             # Gateway error types and JSON HTTP error mapping
 ├── handlers/
 │   ├── chat.rs          # `POST /v1/chat/completions` HTTP handler
-│   └── health.rs        # `GET /health` and `GET /ready` HTTP handlers
+│   ├── health.rs        # `GET /health` and `GET /ready` HTTP handlers
+│   └── models.rs        # `GET /v1/models` HTTP handler
 ├── models/
 │   ├── chat.rs          # Chat-completion request schema and validation
 │   └── responses.rs     # Gateway JSON response and error envelopes
@@ -28,6 +29,7 @@ src/
 | Method & Path | Description |
 |---|---|
 | `POST /v1/chat/completions` | Validates and proxies chat-completion requests (`model`, non-empty `messages`, optional boolean `stream`). Supports both buffered JSON responses and incremental Server-Sent Events (`"stream": true`) with downstream disconnect cancellation. |
+| `GET /v1/models` | Proxies OpenAI/vLLM model catalog discovery to the configured upstream. |
 | `GET /health` | Gateway liveness check (`200 OK` `{"status":"ok"}`, independent of upstream). |
 | `GET /ready` | Gateway readiness check (`200 OK` `{"status":"ready"}` when config is valid and upstream `GET /health` succeeds; `503 Service Unavailable` otherwise). |
 
@@ -44,9 +46,10 @@ src/
    ```
 3. **Send requests**:
    ```bash
-   # Liveness & readiness
+   # Liveness, readiness, and available models
    curl -i http://127.0.0.1:3000/health
    curl -i http://127.0.0.1:3000/ready
+   curl -i http://127.0.0.1:3000/v1/models
 
    # Non-streaming chat completion
    curl -i http://127.0.0.1:3000/v1/chat/completions \
