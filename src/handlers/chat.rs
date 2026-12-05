@@ -11,10 +11,8 @@ use crate::{
     state::SharedState,
 };
 
-/// Validates the chat-completion request, then forwards the original body to the upstream.
-///
-/// The upstream's status, `Content-Type`, and body are returned to the client
-/// unchanged, either buffered or streamed chunk by chunk when `"stream": true`.
+/// Validates the chat-completion request, acquires an admission-control permit,
+/// and forwards the original body to the upstream.
 pub(crate) async fn chat_completions(
     State(state): State<SharedState>,
     headers: HeaderMap,
@@ -22,8 +20,11 @@ pub(crate) async fn chat_completions(
 ) -> Result<UpstreamResponse, ApiError> {
     let mode = validate_chat_request(&body)?;
     let upstream = state.upstream().map_err(ApiError::misconfigured)?;
+    let permit = state.admission().acquire().await?;
     let content_type = headers.get(header::CONTENT_TYPE).cloned();
 
-    let response = upstream.forward_chat(body, content_type, mode).await?;
+    let response = upstream
+        .forward_chat(body, content_type, mode, permit)
+        .await?;
     Ok(response)
 }

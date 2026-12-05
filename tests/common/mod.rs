@@ -56,7 +56,7 @@ impl RawTcpServer {
     pub async fn spawn<F, Fut>(handler: F) -> Result<Self, Box<dyn Error>>
     where
         F: FnOnce(TcpStream) -> Fut + Send + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
     {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local_addr = listener.local_addr()?;

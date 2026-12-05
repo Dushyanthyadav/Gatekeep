@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::streaming;
+use super::{admission::ActivePermit, streaming};
 use crate::models::chat::ResponseMode;
 
 /// Why a request to the upstream failed to produce a usable HTTP response.
@@ -99,12 +99,13 @@ impl UpstreamClient {
         self.send_buffered(self.http.get(&self.models_url)).await
     }
 
-    /// Forwards a validated chat-completion body to the upstream.
+    /// Forwards a validated chat-completion body to the upstream while holding `permit`.
     pub(crate) async fn forward_chat(
         &self,
         body: Bytes,
         content_type: Option<HeaderValue>,
         mode: ResponseMode,
+        permit: ActivePermit,
     ) -> Result<UpstreamResponse, UpstreamError> {
         let mut request = self.http.post(&self.chat_completions_url).body(body);
         if let Some(content_type) = content_type {
@@ -112,8 +113,12 @@ impl UpstreamClient {
         }
 
         match mode {
-            ResponseMode::Buffered => self.send_buffered(request).await,
-            ResponseMode::Streaming => self.send_streaming(request).await,
+            ResponseMode::Buffered => {
+                let result = self.send_buffered(request).await;
+                drop(permit);
+                result
+            }
+            ResponseMode::Streaming => self.send_streaming(request, permit).await,
         }
     }
 
@@ -140,10 +145,11 @@ impl UpstreamClient {
     }
 
     /// Waits only for the upstream headers, then relays the body chunk by chunk.
-    /// The timeout applies to the headers and to each chunk.
+    /// `permit` moves into the streaming pump so capacity stays held until the stream ends.
     async fn send_streaming(
         &self,
         request: reqwest::RequestBuilder,
+        permit: ActivePermit,
     ) -> Result<UpstreamResponse, UpstreamError> {
         let send = async { request.send().await.map_err(UpstreamError::from) };
         let response = with_timeout(self.timeout, send).await?;
@@ -151,7 +157,7 @@ impl UpstreamClient {
         Ok(UpstreamResponse {
             status: response.status(),
             content_type: content_type_of(&response),
-            body: streaming::relay(response, self.timeout),
+            body: streaming::relay(response, self.timeout, permit),
         })
     }
 }
@@ -159,7 +165,7 @@ impl UpstreamClient {
 /// Runs `future`, failing with [`UpstreamError::Timeout`] if it takes longer than `limit`.
 async fn with_timeout<T>(
     limit: Duration,
-    future: impl Future<Output = Result<T, UpstreamError>>,
+    future: impl std::future::Future<Output = Result<T, UpstreamError>>,
 ) -> Result<T, UpstreamError> {
     tokio::time::timeout(limit, future)
         .await

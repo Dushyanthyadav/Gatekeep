@@ -12,7 +12,7 @@ use axum::{
 use crate::{
     config::ConfigError,
     models::{chat::InvalidChatRequest, responses::ErrorBody},
-    services::upstream::UpstreamError,
+    services::{admission::AdmissionRejected, upstream::UpstreamError},
 };
 
 /// An error produced by the gateway itself (as opposed to an upstream HTTP error,
@@ -24,6 +24,8 @@ pub(crate) enum ApiError {
     /// The upstream is unreachable, sent an unusable response, or the gateway
     /// is misconfigured (`502 Bad Gateway`).
     BadGateway(String),
+    /// The gateway is overloaded (queue full or queue-wait timeout expired; `503 Service Unavailable`).
+    ServiceUnavailable(&'static str),
     /// The upstream did not respond within the configured timeout (`504 Gateway Timeout`).
     GatewayTimeout,
 }
@@ -38,6 +40,7 @@ impl ApiError {
         match self {
             Self::InvalidRequest(_) => StatusCode::BAD_REQUEST,
             Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
+            Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::GatewayTimeout => StatusCode::GATEWAY_TIMEOUT,
         }
     }
@@ -46,6 +49,7 @@ impl ApiError {
         match self {
             Self::InvalidRequest(_) => "invalid_request_error",
             Self::BadGateway(_) => "bad_gateway",
+            Self::ServiceUnavailable(_) => "overloaded",
             Self::GatewayTimeout => "gateway_timeout",
         }
     }
@@ -53,6 +57,7 @@ impl ApiError {
     fn message(&self) -> &str {
         match self {
             Self::InvalidRequest(message) | Self::BadGateway(message) => message,
+            Self::ServiceUnavailable(message) => message,
             Self::GatewayTimeout => "upstream request timed out",
         }
     }
@@ -68,6 +73,19 @@ impl IntoResponse for ApiError {
 impl From<InvalidChatRequest> for ApiError {
     fn from(err: InvalidChatRequest) -> Self {
         Self::InvalidRequest(err.to_string())
+    }
+}
+
+impl From<AdmissionRejected> for ApiError {
+    fn from(rejected: AdmissionRejected) -> Self {
+        match rejected {
+            AdmissionRejected::QueueFull => {
+                Self::ServiceUnavailable("gateway overloaded: admission queue is full")
+            }
+            AdmissionRejected::QueueTimeout => {
+                Self::ServiceUnavailable("gateway overloaded: timed out waiting in admission queue")
+            }
+        }
     }
 }
 
