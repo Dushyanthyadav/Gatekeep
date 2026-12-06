@@ -13,6 +13,8 @@ use std::{sync::Arc, time::Duration};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::observability::{ActiveRequestGuard, Metrics};
+
 /// Why a request was rejected by admission control (`503 Service Unavailable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdmissionRejected {
@@ -30,6 +32,7 @@ pub(crate) enum AdmissionRejected {
 pub(crate) struct ActivePermit {
     _active: OwnedSemaphorePermit,
     _in_system: OwnedSemaphorePermit,
+    _active_metric: ActiveRequestGuard,
 }
 
 /// Enforces `max_active_requests`, `max_queued_requests`, and `max_queue_wait`.
@@ -38,6 +41,7 @@ pub(crate) struct AdmissionController {
     in_system: Arc<Semaphore>,
     active_slots: Arc<Semaphore>,
     max_queue_wait: Duration,
+    metrics: Metrics,
 }
 
 impl AdmissionController {
@@ -46,6 +50,7 @@ impl AdmissionController {
         max_active_requests: usize,
         max_queued_requests: usize,
         max_queue_wait: Duration,
+        metrics: Metrics,
     ) -> Self {
         let total_permits = max_active_requests
             .saturating_add(max_queued_requests)
@@ -56,6 +61,7 @@ impl AdmissionController {
             in_system: Arc::new(Semaphore::new(total_permits)),
             active_slots: Arc::new(Semaphore::new(active_permits)),
             max_queue_wait,
+            metrics,
         }
     }
 
@@ -70,6 +76,7 @@ impl AdmissionController {
             return Ok(ActivePermit {
                 _active: active,
                 _in_system: in_system,
+                _active_metric: self.metrics.track_active_request(),
             });
         }
 
@@ -82,6 +89,7 @@ impl AdmissionController {
             Ok(Ok(active)) => Ok(ActivePermit {
                 _active: active,
                 _in_system: in_system,
+                _active_metric: self.metrics.track_active_request(),
             }),
             Ok(Err(_closed)) => Err(AdmissionRejected::QueueFull),
             Err(_elapsed) => Err(AdmissionRejected::QueueTimeout),

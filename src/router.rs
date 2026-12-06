@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use axum::{
-    Router,
+    Router, middleware,
     routing::{get, post},
 };
 
 use crate::{
     config::GatewayConfig,
-    handlers::{chat, health, models},
+    handlers::{chat, health, metrics, models},
+    observability,
     state::AppState,
 };
 
@@ -24,6 +25,13 @@ pub fn build_router(config: GatewayConfig) -> Router {
         .route("/health", get(health::health))
         .route("/ready", get(health::ready))
         .route("/v1/models", get(models::list_models))
-        .route("/v1/chat/completions", post(chat::chat_completions))
+        .route(
+            "/v1/chat/completions",
+            post(chat::chat_completions).layer(middleware::from_fn_with_state(
+                Arc::clone(&state),
+                observability::track_chat_request,
+            )),
+        )
+        .route("/metrics", get(metrics::metrics))
         .with_state(state)
 }

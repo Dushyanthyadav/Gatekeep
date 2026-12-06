@@ -23,6 +23,13 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<(), String> {
+    tracing_subscriber::fmt()
+        .json()
+        .with_current_span(false)
+        .with_span_list(false)
+        .with_max_level(tracing::Level::INFO)
+        .init();
+
     let config = GatewayConfig::from_env().map_err(|err| format!("configuration error: {err}"))?;
 
     let listener = TcpListener::bind(config.listen_addr)

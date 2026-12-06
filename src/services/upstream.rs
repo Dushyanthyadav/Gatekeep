@@ -105,9 +105,14 @@ impl UpstreamClient {
         body: Bytes,
         content_type: Option<HeaderValue>,
         mode: ResponseMode,
+        request_id: HeaderValue,
         permit: ActivePermit,
     ) -> Result<UpstreamResponse, UpstreamError> {
-        let mut request = self.http.post(&self.chat_completions_url).body(body);
+        let mut request = self
+            .http
+            .post(&self.chat_completions_url)
+            .header("x-request-id", request_id)
+            .body(body);
         if let Some(content_type) = content_type {
             request = request.header(header::CONTENT_TYPE, content_type);
         }

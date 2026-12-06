@@ -25,6 +25,7 @@ mod config;
 mod error;
 mod handlers;
 mod models;
+mod observability;
 mod router;
 mod services;
 mod state;
